@@ -106,6 +106,7 @@ async function cmdObjectsApply(opts: {
   stages?: string;
   withRoutines?: boolean;
   failFast?: boolean;
+  concurrency?: number;
 }): Promise<void> {
   await withPools(async ({ cfg, sourcePool, destPool }) => {
     const dryRun = Boolean(opts.dryRun);
@@ -115,6 +116,7 @@ async function cmdObjectsApply(opts: {
       stages,
       withRoutines: opts.withRoutines,
       failFast: Boolean(opts.failFast),
+      concurrency: opts.concurrency,
     };
     const params = {
       destination: maskUrl(cfg.destUrl),
@@ -157,6 +159,7 @@ async function cmdRun(opts: {
   stages?: string;
   withRoutines?: boolean;
   failFast?: boolean;
+  concurrency?: number;
 }): Promise<void> {
   await withPools(async ({ cfg, sourcePool, destPool }) => {
     const tables = parseTableList(opts.tables, cfg);
@@ -200,6 +203,7 @@ async function cmdRun(opts: {
         stages,
         withRoutines: opts.withRoutines,
         failFast: Boolean(opts.failFast),
+        concurrency: opts.concurrency,
         fallbackMetadataPool: sourcePool,
       });
       const failed = summary.apply.totals.failed;
@@ -253,6 +257,11 @@ program
   .option('--stages <list>', `comma-separated stages (${STAGE_ORDER.join(', ')})`)
   .option('--with-routines', 'also run ss036 global routines (Delphi LoadProcedures: tipo 1, 3, 6 + tipo 2)')
   .option('--fail-fast', 'stop at the first failed object (rolls back the current stage)')
+  .option(
+    '--concurrency <n>',
+    'max objects applied in parallel per stage (default 4; forced to 1 with --fail-fast)',
+    (v) => Number.parseInt(v, 10),
+  )
   .action(async (opts) => {
     await cmdObjectsApply(opts);
   });
@@ -266,6 +275,11 @@ program
   .option('--stages <list>', `comma-separated apply stages (${STAGE_ORDER.join(', ')})`)
   .option('--with-routines', 'also run ss036 global routines (Delphi LoadProcedures)')
   .option('--fail-fast', 'stop at the first failed object')
+  .option(
+    '--concurrency <n>',
+    'max objects applied in parallel per stage (default 4; forced to 1 with --fail-fast)',
+    (v) => Number.parseInt(v, 10),
+  )
   .action(async (opts) => {
     await cmdRun(opts);
   });

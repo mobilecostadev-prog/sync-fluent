@@ -51,6 +51,11 @@ import {
   fetchSequences,
   fetchTables,
   fetchTriggerDefinitions,
+  type ConstraintRow,
+  type IndexRow,
+  type RuleRow,
+  type RoutineRow,
+  type TableDefinition,
   type TriggerDefinitionRow,
 } from './metadata.js';
 import {
@@ -71,6 +76,12 @@ export interface ApplyOptions {
    * not yet contain the dictionary tables (e.g. `run --dry-run` on an empty DB).
    */
   fallbackMetadataPool?: PgPool;
+  /**
+   * Maximum number of objects created in parallel within a stage. Stages still
+   * run sequentially (dependencies between stages), but objects inside a stage
+   * are created concurrently. Default: 4. Set to 1 for sequential execution.
+   */
+  concurrency?: number;
 }
 
 export interface StageIssue {
@@ -112,6 +123,42 @@ class StageAbort extends Error {
   }
 }
 
+/**
+ * Executes `items` with at most `concurrency` in-flight promises at a time.
+ * Individual rejections are captured and returned as failures; they do not
+ * cancel other items.
+ */
+async function withConcurrency<T, R>(
+  items: T[],
+  processor: (item: T) => Promise<R>,
+  concurrency: number,
+): Promise<{ ok: R[]; failed: { item: T; error: unknown }[] }> {
+  const ok: R[] = [];
+  const failed: { item: T; error: unknown }[] = [];
+  const queue = [...items];
+  const workers: Promise<void>[] = [];
+
+  const runWorker = async () => {
+    while (queue.length > 0) {
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
+      const item = queue.shift()!;
+      try {
+        const result = await processor(item);
+        ok.push(result);
+      } catch (err) {
+        failed.push({ item, error: err });
+      }
+    }
+  };
+
+  const n = Math.max(1, Math.min(concurrency, items.length));
+  for (let i = 0; i < n; i += 1) {
+    workers.push(runWorker());
+  }
+  await Promise.all(workers);
+  return { ok, failed };
+}
+
 export function errorMessage(err: unknown): string {
   if (err instanceof Error) {
     const pgErr = err as Error & { detail?: string; hint?: string; code?: string };
@@ -141,6 +188,10 @@ class StageRun {
     readonly stage: StageName,
     readonly dryRun: boolean,
     readonly failFast: boolean,
+    /** Pool used to obtain separate clients for parallel object creation. */
+    readonly pool?: PgPool,
+    /** Max objects created in parallel within this stage (default 4). */
+    readonly concurrency: number = 4,
   ) {}
 
   async begin(): Promise<void> {
@@ -271,6 +322,59 @@ class StageRun {
       sql,
     });
     return true;
+  }
+
+  /** Creates a single object in its own transaction using a separate pool client,
+   *  safe for concurrent execution. Does not use the stage savepoint. */
+  async applyObjectParallel(
+    objectType: string,
+    objectName: string,
+    statements: string[],
+    opts: { message?: string; verify?: () => Promise<string | null> } = {},
+  ): Promise<boolean> {
+    const sql = statements.join('\n');
+    if (this.dryRun) {
+      this.planned += 1;
+      await this.logger.info(
+        this.stage,
+        opts.message ? `[dry-run] ${opts.message}` : `[dry-run] would create ${objectType} ${objectName}`,
+        { objectType, objectName, sql },
+      );
+      return true;
+    }
+    if (!this.pool) throw new Error('parallel execution requires a pool');
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      try {
+        for (const stmt of statements) {
+          await client.query(stmt);
+        }
+        if (opts.verify) {
+          const problem = await opts.verify();
+          if (problem) throw new Error(problem);
+        }
+        await client.query('COMMIT');
+        this.created += 1;
+        await this.logger.success(this.stage, opts.message ?? `created ${objectType} ${objectName}`, {
+          objectType,
+          objectName,
+          sql,
+        });
+        return true;
+      } catch (err) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          /* connection may already be broken */
+        }
+        await this.recordFailure(objectType, objectName, err, sql);
+        if (this.failFast) throw new StageAbort();
+        return false;
+      }
+    } finally {
+      client.release();
+    }
   }
 }
 
@@ -525,39 +629,68 @@ async function stageDomains(run: StageRun, ctx: StageContext): Promise<void> {
 async function stageTables(run: StageRun, ctx: StageContext): Promise<void> {
   const { client, meta, cfg } = ctx;
   const tables = await fetchTables(meta);
+
+  // Phase 1 (sequential): existence checks on the stage client.
+  const tasks: Array<{
+    table: TableDefinition;
+    name: string;
+    kind: 'create' | 'alter';
+    statements: string[];
+    message: string;
+  }> = [];
   for (const table of tables) {
     const name = physicalTableName(table.codtable, table.modo, cfg);
-    try {
-      if (await tableExists(client, 'public', name)) {
-        // UpdateTables subset (Delphi import pipeline): columns declared in
-        // ss012 but missing from the destination table are added with
-        // ALTER TABLE ... ADD COLUMN. Columns are never dropped or retyped.
-        const existing = await run.tryQuery(() => fetchExistingColumns(client, 'public', name));
-        const have = new Set(existing);
-        const missing = table.columns.filter(
-          (col) => !have.has(col.columnname.trim().toLowerCase()),
-        );
-        if (missing.length === 0) {
-          await run.skip('table', name, 'already exists, no missing columns');
-          continue;
-        }
-        const statements = missing.map((col) => buildAddColumnDDL(name, col));
-        const grant = buildTableGrantDDL(name, cfg.role);
-        if (grant) statements.push(grant);
-        await run.applyObject('table', name, statements, {
-          message: `altered table public.${name}: added ${missing.length} missing column(s)`,
-        });
+    if (await tableExists(client, 'public', name)) {
+      // UpdateTables subset (Delphi import pipeline): columns declared in
+      // ss012 but missing from the destination table are added with
+      // ALTER TABLE ... ADD COLUMN. Columns are never dropped or retyped.
+      const existing = await run.tryQuery(() => fetchExistingColumns(client, 'public', name));
+      const have = new Set(existing);
+      const missing = table.columns.filter(
+        (col) => !have.has(col.columnname.trim().toLowerCase()),
+      );
+      if (missing.length === 0) {
+        await run.skip('table', name, 'already exists, no missing columns');
         continue;
       }
-      const statements = [buildTableDDL(table, cfg)];
+      const statements = missing.map((col) => buildAddColumnDDL(name, col));
       const grant = buildTableGrantDDL(name, cfg.role);
       if (grant) statements.push(grant);
-      await run.applyObject('table', name, statements, {
-        message: `created table public.${name} (${table.columns.length} columns, modo ${table.modo})`,
+      tasks.push({
+        table,
+        name,
+        kind: 'alter',
+        statements,
+        message: `altered table public.${name}: added ${missing.length} missing column(s)`,
       });
-    } catch (err) {
-      await run.recordFailure('table', name, err);
+      continue;
     }
+    const statements = [buildTableDDL(table, cfg)];
+    const grant = buildTableGrantDDL(name, cfg.role);
+    if (grant) statements.push(grant);
+    tasks.push({
+      table,
+      name,
+      kind: 'create',
+      statements,
+      message: `created table public.${name} (${table.columns.length} columns, modo ${table.modo})`,
+    });
+  }
+
+  // Phase 2 (parallel): create/alter each table in its own transaction.
+  const concurrency = run.failFast ? 1 : run.concurrency;
+  const { ok, failed } = await withConcurrency(
+    tasks,
+    async (task) => {
+      await run.applyObjectParallel('table', task.name, task.statements, { message: task.message });
+      return task.name;
+    },
+    concurrency,
+  );
+
+  run.planned += ok.length;
+  for (const { item, error } of failed) {
+    await run.recordFailure('table', item.name, error);
   }
 }
 
@@ -644,172 +777,287 @@ async function stageOperators(run: StageRun, ctx: StageContext): Promise<void> {
 async function stageRoutines(run: StageRun, ctx: StageContext): Promise<void> {
   const { client, meta, cfg, resolver } = ctx;
   const rows = await fetchRoutines(meta);
+  const concurrency = run.failFast ? 1 : run.concurrency;
+
+  // Phase 1 (sequential): existence checks + transpilation on the stage client.
+  const tasks: Array<{
+    row: RoutineRow;
+    fn: string;
+    objectType: string;
+    sql: string;
+  }> = [];
   for (const row of rows) {
     const fn = physicalRoutineName(row.rotina, row.modo, cfg);
     const objectType = row.tipo === 3 ? 'view' : row.tipo === 6 ? 'aggregate' : 'routine';
-    try {
-      const exists =
-        row.tipo === 3
-          ? await viewOrMatviewExists(client, 'public', fn)
-          : await functionExists(client, 'public', fn);
-      if (exists) {
-        await run.skip(objectType, fn, 'already exists');
-        continue;
-      }
-      const sql = transpile(row.stmt, resolver, cfg).trim();
-      if (!sql) throw new Error('stmt is empty');
-      const leftover = findLeftoverMarkers(sql);
-      if (leftover.length > 0) {
-        await run.logger.warn(run.stage, `routine ${fn} kept unresolved markers: ${leftover.join(', ')}`, {
-          objectType,
-          objectName: fn,
-        });
-      }
-      await run.applyObject(objectType, fn, [sql]);
-    } catch (err) {
-      await run.recordFailure(objectType, fn, err);
+    const exists =
+      row.tipo === 3
+        ? await viewOrMatviewExists(client, 'public', fn)
+        : await functionExists(client, 'public', fn);
+    if (exists) {
+      await run.skip(objectType, fn, 'already exists');
+      continue;
     }
+    const sql = transpile(row.stmt, resolver, cfg).trim();
+    if (!sql) throw new Error('stmt is empty');
+    const leftover = findLeftoverMarkers(sql);
+    if (leftover.length > 0) {
+      await run.logger.warn(run.stage, `routine ${fn} kept unresolved markers: ${leftover.join(', ')}`, {
+        objectType,
+        objectName: fn,
+      });
+    }
+    tasks.push({ row, fn, objectType, sql });
   }
+
+  // Phase 2 (parallel): create each routine in its own transaction.
+  const { ok, failed } = await withConcurrency(
+    tasks,
+    async (task) => {
+      await run.applyObjectParallel(task.objectType, task.fn, [task.sql]);
+      return task.fn;
+    },
+    concurrency,
+  );
+
+  run.planned += ok.length;
+  for (const { item, error } of failed) {
+    await run.recordFailure(routineObjectType(item.row), item.fn, error);
+  }
+}
+
+function routineObjectType(row: RoutineRow): string {
+  return row.tipo === 3 ? 'view' : row.tipo === 6 ? 'aggregate' : 'routine';
 }
 
 async function stageIndexes(run: StageRun, ctx: StageContext): Promise<void> {
   const { client, meta, cfg, resolver } = ctx;
   const rows = await fetchIndexes(meta);
+
+  // Phase 1 (sequential): existence checks + transpilation on the stage client.
+  const tasks: Array<{
+    index: IndexRow;
+    name: string;
+    sql: string;
+  }> = [];
   for (const index of rows) {
     const name = buildIndexName(index, cfg);
-    try {
-      if (await indexExists(client, 'public', name)) {
-        await run.skip('index', name, 'already exists');
-        continue;
-      }
-      // Delphi transpiles every dictionary SQL fragment: index WHERE clauses
-      // may carry the same tenant markers ([(alias)], ####, ???).
-      let whereSource = (index.where_clause ?? '').trim();
-      let transpiledWhere: string | undefined;
-      if (whereSource !== '') {
-        transpiledWhere = transpile(whereSource, resolver, cfg).trim();
-        const leftover = findLeftoverMarkers(transpiledWhere);
-        if (leftover.length > 0) {
-          throw new Error(
-            `unresolved transpiler markers (${leftover.join(', ')}) in index where clause`,
-          );
-        }
-      }
-      const sql = buildIndexDDL(index, cfg, transpiledWhere);
-      await run.applyObject('index', name, [sql]);
-    } catch (err) {
-      await run.recordFailure('index', name, err);
+    if (await indexExists(client, 'public', name)) {
+      await run.skip('index', name, 'already exists');
+      continue;
     }
+    // Delphi transpiles every dictionary SQL fragment: index WHERE clauses
+    // may carry the same tenant markers ([(alias)], ####, ???).
+    let whereSource = (index.where_clause ?? '').trim();
+    let transpiledWhere: string | undefined;
+    if (whereSource !== '') {
+      transpiledWhere = transpile(whereSource, resolver, cfg).trim();
+      const leftover = findLeftoverMarkers(transpiledWhere);
+      if (leftover.length > 0) {
+        throw new Error(
+          `unresolved transpiler markers (${leftover.join(', ')}) in index where clause`,
+        );
+      }
+    }
+    const sql = buildIndexDDL(index, cfg, transpiledWhere);
+    tasks.push({ index, name, sql });
+  }
+
+  // Phase 2 (parallel): create each index in its own transaction.
+  const concurrency = run.failFast ? 1 : run.concurrency;
+  const { ok, failed } = await withConcurrency(
+    tasks,
+    async (task) => {
+      await run.applyObjectParallel('index', task.name, [task.sql]);
+      return task.name;
+    },
+    concurrency,
+  );
+
+  run.planned += ok.length;
+  for (const { item, error } of failed) {
+    await run.recordFailure('index', item.name, error);
   }
 }
 
 async function stageConstraints(run: StageRun, ctx: StageContext): Promise<void> {
   const { client, meta, cfg, resolver } = ctx;
   const rows = await fetchConstraints(meta);
+
+  // Phase 1 (sequential): existence checks + transpilation on the stage client.
+  const tasks: Array<{
+    con: ConstraintRow;
+    tableName: string;
+    conName: string;
+    objName: string;
+    sql: string;
+  }> = [];
   for (const con of rows) {
     const tableName = buildConstraintTableName(con, cfg);
     const conName = buildConstraintName(con, cfg);
     const objName = `${tableName}.${conName}`;
-    try {
-      if (await constraintExists(client, 'public', tableName, conName)) {
-        await run.skip('constraint', objName, 'already exists');
+    if (await constraintExists(client, 'public', tableName, conName)) {
+      await run.skip('constraint', objName, 'already exists');
+      continue;
+    }
+    if (con.tipo === 2 && !run.dryRun) {
+      const fkTable = buildFkTableName(con, cfg);
+      if (!(await tableExists(client, 'public', fkTable))) {
+        await run.warnSkip(
+          'constraint',
+          objName,
+          `foreign key references table public.${fkTable} which is outside the applied scope`,
+        );
         continue;
       }
-      if (con.tipo === 2 && !run.dryRun) {
-        const fkTable = buildFkTableName(con, cfg);
-        if (!(await tableExists(client, 'public', fkTable))) {
-          await run.warnSkip(
-            'constraint',
-            objName,
-            `foreign key references table public.${fkTable} which is outside the applied scope`,
-          );
-          continue;
-        }
-      }
-      let checkSql: string | undefined;
-      if (con.tipo === 3) {
-        if (!con.check_stmt || !con.check_stmt.trim()) {
-          throw new Error('check_stmt is empty');
-        }
-        checkSql = transpile(con.check_stmt, resolver, cfg).trim();
-        const leftover = findLeftoverMarkers(checkSql);
-        if (leftover.length > 0) {
-          throw new Error(`unresolved transpiler markers (${leftover.join(', ')}) in check_stmt`);
-        }
-      }
-      const sql = buildConstraintDDL(con, cfg, checkSql);
-      await run.applyObject('constraint', objName, [sql]);
-    } catch (err) {
-      await run.recordFailure('constraint', objName, err);
     }
+    let checkSql: string | undefined;
+    if (con.tipo === 3) {
+      if (!con.check_stmt || !con.check_stmt.trim()) {
+        throw new Error('check_stmt is empty');
+      }
+      checkSql = transpile(con.check_stmt, resolver, cfg).trim();
+      const leftover = findLeftoverMarkers(checkSql);
+      if (leftover.length > 0) {
+        throw new Error(`unresolved transpiler markers (${leftover.join(', ')}) in check_stmt`);
+      }
+    }
+    const sql = buildConstraintDDL(con, cfg, checkSql);
+    tasks.push({ con, tableName, conName, objName, sql });
+  }
+
+  // Phase 2 (parallel): create each constraint in its own transaction.
+  const concurrency = run.failFast ? 1 : run.concurrency;
+  const { ok, failed } = await withConcurrency(
+    tasks,
+    async (task) => {
+      await run.applyObjectParallel('constraint', task.objName, [task.sql]);
+      return task.objName;
+    },
+    concurrency,
+  );
+
+  run.planned += ok.length;
+  for (const { item, error } of failed) {
+    await run.recordFailure('constraint', item.objName, error);
   }
 }
 
 async function stageRules(run: StageRun, ctx: StageContext): Promise<void> {
   const { client, meta, cfg, resolver } = ctx;
   const rows = await fetchRules(meta);
+
+  // Phase 1 (sequential): existence checks + transpilation on the stage client.
+  const tasks: Array<{
+    rule: RuleRow;
+    objName: string;
+    sql: string;
+  }> = [];
   for (const rule of rows) {
     const name = buildRuleName(rule, cfg);
     const tableName = physicalTableName(rule.codtable, rule.modo, cfg);
     const objName = `${tableName}.${name}`;
-    try {
-      if (await ruleExists(client, 'public', tableName, name)) {
-        await run.skip('rule', objName, 'already exists');
-        continue;
-      }
-      let stmt: string | undefined;
-      if (rule.action < 2 && (rule.stmt ?? '').trim() !== '') {
-        stmt = transpile(rule.stmt as string, resolver, cfg).trim();
-        const leftover = findLeftoverMarkers(stmt);
-        if (leftover.length > 0) {
-          throw new Error(`unresolved transpiler markers (${leftover.join(', ')}) in rule stmt`);
-        }
-      }
-      const sql = buildRuleDDL(rule, cfg, stmt);
-      await run.applyObject('rule', objName, [sql]);
-    } catch (err) {
-      await run.recordFailure('rule', objName, err);
+    if (await ruleExists(client, 'public', tableName, name)) {
+      await run.skip('rule', objName, 'already exists');
+      continue;
     }
+    let stmt: string | undefined;
+    if (rule.action < 2 && (rule.stmt ?? '').trim() !== '') {
+      stmt = transpile(rule.stmt as string, resolver, cfg).trim();
+      const leftover = findLeftoverMarkers(stmt);
+      if (leftover.length > 0) {
+        throw new Error(`unresolved transpiler markers (${leftover.join(', ')}) in rule stmt`);
+      }
+    }
+    const sql = buildRuleDDL(rule, cfg, stmt);
+    tasks.push({ rule, objName, sql });
+  }
+
+  // Phase 2 (parallel): create each rule in its own transaction.
+  const concurrency = run.failFast ? 1 : run.concurrency;
+  const { ok, failed } = await withConcurrency(
+    tasks,
+    async (task) => {
+      await run.applyObjectParallel('rule', task.objName, [task.sql]);
+      return task.objName;
+    },
+    concurrency,
+  );
+
+  run.planned += ok.length;
+  for (const { item, error } of failed) {
+    await run.recordFailure('rule', item.objName, error);
   }
 }
 
 async function stageTriggers(run: StageRun, ctx: StageContext): Promise<void> {
   const { client, meta, cfg, resolver } = ctx;
   const defs = await fetchTriggerDefinitions(meta);
+  const concurrency = run.failFast ? 1 : run.concurrency;
 
   // Part A - trigger functions defined in ss036 (tipo = 2) for target tables.
+  // Phase 1 (sequential): existence checks + transpilation on the stage client.
+  const fnTasks: Array<{
+    def: TriggerDefinitionRow;
+    fn: string;
+    table: string;
+    sql: string;
+  }> = [];
   for (const def of defs) {
     const fn = buildTriggerFunctionName(def, cfg);
     const table = buildTriggerTableName(def, cfg);
-    try {
-      if (await functionExists(client, 'public', fn)) {
-        await run.skip('trigger-function', fn, 'already exists');
-        continue;
-      }
-      if (!def.stmt || !def.stmt.trim()) {
-        throw new Error(`ss036 has no stmt for trigger routine ${def.rotina}`);
-      }
-      const sql = transpile(def.stmt, resolver, cfg).trim();
-      const leftover = findLeftoverMarkers(sql);
-      if (leftover.length > 0) {
-        throw new Error(`unresolved transpiler markers (${leftover.join(', ')}) in trigger stmt`);
-      }
-      await run.applyObject('trigger-function', fn, [sql], {
-        message: `created trigger function public.${fn}() for table public.${table}`,
-        verify: async () => {
-          if (run.dryRun) return null;
-          return (await functionExists(client, 'public', fn))
-            ? null
-            : `function public.${fn}() was not created by the ss036 statement`;
-        },
-      });
-    } catch (err) {
-      await run.recordFailure('trigger-function', fn, err);
+    if (await functionExists(client, 'public', fn)) {
+      await run.skip('trigger-function', fn, 'already exists');
+      continue;
     }
+    if (!def.stmt || !def.stmt.trim()) {
+      throw new Error(`ss036 has no stmt for trigger routine ${def.rotina}`);
+    }
+    const sql = transpile(def.stmt, resolver, cfg).trim();
+    const leftover = findLeftoverMarkers(sql);
+    if (leftover.length > 0) {
+      throw new Error(`unresolved transpiler markers (${leftover.join(', ')}) in trigger stmt`);
+    }
+    fnTasks.push({ def, fn, table, sql });
+  }
+
+  // Phase 2 (parallel): create each trigger function in its own transaction.
+  const { ok: fnOk, failed: fnFailed } = await withConcurrency(
+    fnTasks,
+    async (task) => {
+      await run.applyObjectParallel(
+        'trigger-function',
+        task.fn,
+        [task.sql],
+        {
+          message: `created trigger function public.${task.fn}() for table public.${task.table}`,
+          verify: async () => {
+            if (run.dryRun) return null;
+            // Re-check existence on the stage client (may have been created by a sibling task).
+            return (await functionExists(client, 'public', task.fn))
+              ? null
+              : `function public.${task.fn}() was not created by the ss036 statement`;
+          },
+        },
+      );
+      return task.fn;
+    },
+    concurrency,
+  );
+  run.planned += fnOk.length;
+  for (const { item, error } of fnFailed) {
+    await run.recordFailure('trigger-function', item.fn, error);
   }
 
   // Part B - trigger attachments (Delphi LoadTriggers).
+  // Phase 1 (sequential): existence checks on the stage client.
   const seen = new Set<string>();
+  const triggerTasks: Array<{
+    def: TriggerDefinitionRow;
+    fn: string;
+    table: string;
+    objName: string;
+    sql: string;
+  }> = [];
   for (const def of defs) {
     const fn = buildTriggerFunctionName(def, cfg);
     const table = buildTriggerTableName(def, cfg);
@@ -819,24 +1067,34 @@ async function stageTriggers(run: StageRun, ctx: StageContext): Promise<void> {
       continue;
     }
     seen.add(objName);
-    try {
-      if (await triggerExists(client, 'public', table, fn)) {
-        await run.skip('trigger', objName, 'already exists');
-        continue;
-      }
-      if (!run.dryRun && !(await tableExists(client, 'public', table))) {
-        throw new Error(`table public.${table} does not exist`);
-      }
-      if (!run.dryRun && !(await functionExists(client, 'public', fn))) {
-        throw new Error(`trigger function public.${fn}() does not exist`);
-      }
-      const sql = buildTriggerDDL(def, cfg);
-      await run.applyObject('trigger', objName, [sql], {
-        message: `created trigger ${fn} on public.${table}`,
-      });
-    } catch (err) {
-      await run.recordFailure('trigger', objName, err);
+    if (await triggerExists(client, 'public', table, fn)) {
+      await run.skip('trigger', objName, 'already exists');
+      continue;
     }
+    if (!run.dryRun && !(await tableExists(client, 'public', table))) {
+      throw new Error(`table public.${table} does not exist`);
+    }
+    if (!run.dryRun && !(await functionExists(client, 'public', fn))) {
+      throw new Error(`trigger function public.${fn}() does not exist`);
+    }
+    const sql = buildTriggerDDL(def, cfg);
+    triggerTasks.push({ def, fn, table, objName, sql });
+  }
+
+  // Phase 2 (parallel): create each trigger attachment in its own transaction.
+  const { ok: trgOk, failed: trgFailed } = await withConcurrency(
+    triggerTasks,
+    async (task) => {
+      await run.applyObjectParallel('trigger', task.objName, [task.sql], {
+        message: `created trigger ${task.fn} on public.${task.table}`,
+      });
+      return task.objName;
+    },
+    concurrency,
+  );
+  run.planned += trgOk.length;
+  for (const { item, error } of trgFailed) {
+    await run.recordFailure('trigger', item.objName, error);
   }
 }
 
@@ -856,8 +1114,11 @@ const STAGE_FUNCS: Record<StageName, (run: StageRun, ctx: StageContext) => Promi
 
 /**
  * Applies the physical objects defined by the exported dictionary in Delphi
- * engine order. Each stage runs in one transaction; each object runs inside a
- * savepoint so failures are captured and do not abort the remaining objects.
+ * engine order. Stages run sequentially (dependencies between stages). Within
+ * a stage, Phase 1 runs existence checks + transpilation sequentially on the
+ * stage client, and Phase 2 creates each object in its own transaction
+ * (separate pool client) so objects are created concurrently. Failures are
+ * captured per object and do not abort the remaining objects of the stage.
  */
 export async function applyObjects(
   destPool: PgPool,
@@ -909,7 +1170,15 @@ export async function applyObjects(
         stage,
         `[${stageIndex}/${selected.length}] stage started${opts.dryRun ? ' (dry-run)' : ''}`,
       );
-      const run = new StageRun(client, logger, stage, opts.dryRun, opts.failFast ?? false);
+      const run = new StageRun(
+        client,
+        logger,
+        stage,
+        opts.dryRun,
+        opts.failFast ?? false,
+        destPool,
+        opts.concurrency ?? 4,
+      );
       const started = Date.now();
       let aborted = false;
       let stageFatal = false;
