@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import type { LogLevel } from './config.js';
 import { truncateSql } from './identifier.js';
+import { createFileLogger, type FileLogger } from './log/file.js';
 
 export type EventLevel = 'debug' | 'info' | 'success' | 'warn' | 'error';
 
@@ -30,16 +31,22 @@ export interface RunLoggerOptions {
   level?: LogLevel;
   /** When true all events are only written to the console (used by `status`). */
   silentDb?: boolean;
+  /** When set, every event is also appended to a log file under this directory
+   *  (relative to PACKAGE_ROOT). One file per run is created. */
+  logDir?: string;
 }
 
 /**
- * Writes structured progress to stdout/stderr and persists every event in the
- * local SQLite control-plane database (Prisma) linked to a Run row.
+ * Writes structured progress to stdout/stderr, persists every event in the
+ * local SQLite control-plane database (Prisma) linked to a Run row, and — when
+ * `logDir` is configured — appends every event to a processing log file under
+ * `<PACKAGE_ROOT>/<logDir>/`.
  */
 export class RunLogger {
   private readonly level: LogLevel;
   private readonly silentDb: boolean;
   currentStage = 'init';
+  private readonly file?: FileLogger;
 
   constructor(
     private readonly prisma: PrismaClient,
@@ -48,6 +55,9 @@ export class RunLogger {
   ) {
     this.level = opts.level ?? 'info';
     this.silentDb = opts.silentDb ?? false;
+    if (opts.logDir && this.runId !== null) {
+      this.file = createFileLogger(opts.logDir, `run-${this.runId}`, this.runId);
+    }
   }
 
   stage(stage: string): void {
@@ -64,6 +74,9 @@ export class RunLogger {
     } else if (level === 'success' && LEVEL_WEIGHT['info'] >= LEVEL_WEIGHT[this.level]) {
       this.print(level, stage, input);
     }
+
+    const line = this.formatLine(level, stage, input);
+    if (this.file) this.file.write(line + '\n');
 
     if (this.silentDb || this.runId === null || input.persist === false) return;
     try {
@@ -88,6 +101,11 @@ export class RunLogger {
     }
   }
 
+  /** Closes the processing log file, if one was opened. Safe to call multiple times. */
+  close(): void {
+    this.file?.end();
+  }
+
   debug(stage: string, message: string, extra: Partial<EventInput> = {}): Promise<void> {
     return this.event({ ...extra, stage, level: 'debug', message });
   }
@@ -109,14 +127,19 @@ export class RunLogger {
   }
 
   private print(level: EventLevel, stage: string, input: EventInput): void {
+    const line = this.formatLine(level, stage, input);
+    if (level === 'error' || level === 'warn') process.stderr.write(line);
+    else process.stdout.write(line);
+  }
+
+  /** Builds a single log line (with trailing newline) shared by console and file. */
+  formatLine(level: EventLevel, stage: string, input: EventInput): string {
     const ts = new Date().toISOString().slice(11, 19);
     const tag = level === 'success' ? 'OK ' : level.toUpperCase().padEnd(5).slice(0, 5);
     const target = [input.objectType, input.objectName].filter(Boolean).join(' ');
     const suffix = input.error ? ` :: ${firstLine(input.error)}` : '';
     const dur = input.durationMs != null ? ` (${input.durationMs}ms)` : '';
-    const line = `[${ts}] ${tag} [${stage}] ${input.message}${target ? ` [${target}]` : ''}${dur}${suffix}\n`;
-    if (level === 'error' || level === 'warn') process.stderr.write(line);
-    else process.stdout.write(line);
+    return `[${ts}] ${tag} [${stage}] ${input.message}${target ? ` [${target}]` : ''}${dur}${suffix}\n`;
   }
 }
 
@@ -132,6 +155,7 @@ export async function startRun(
   params: unknown,
   dryRun: boolean,
   level: LogLevel = 'info',
+  logDir?: string,
 ): Promise<{ runId: number; logger: RunLogger }> {
   const run = await prisma.run.create({
     data: {
@@ -141,7 +165,7 @@ export async function startRun(
       paramsJson: JSON.stringify(params),
     },
   });
-  const logger = new RunLogger(prisma, run.id, { level });
+  const logger = new RunLogger(prisma, run.id, { level, logDir });
   return { runId: run.id, logger };
 }
 

@@ -60,6 +60,7 @@ async function cmdCheck(): Promise<void> {
       { source: maskUrl(cfg.sourceUrl), destination: maskUrl(cfg.destUrl) },
       false,
       cfg.logLevel,
+      cfg.logDir,
     );
     try {
       const result = await runCheck(cfg, sourcePool, destPool, logger);
@@ -69,6 +70,8 @@ async function cmdCheck(): Promise<void> {
       await logger.error('check', message, { error: message });
       await finishRun(prisma, runId, 'failed', {}, message);
       process.exitCode = 1;
+    } finally {
+      logger.close();
     }
   });
 }
@@ -85,7 +88,14 @@ async function cmdDictionaryExport(opts: { tables?: string; replace?: boolean; d
       replace,
       dryRun,
     };
-    const { runId, logger } = await startRun(prisma, 'dictionary:export', params, dryRun, cfg.logLevel);
+    const { runId, logger } = await startRun(
+      prisma,
+      'dictionary:export',
+      params,
+      dryRun,
+      cfg.logLevel,
+      cfg.logDir,
+    );
     try {
       const results = await exportDictionary(sourcePool, destPool, logger, { tables, replace, dryRun });
       const failed = results.filter((r) => r.status === 'failed').length;
@@ -97,6 +107,8 @@ async function cmdDictionaryExport(opts: { tables?: string; replace?: boolean; d
       await logger.error('dictionary:export', message, { error: message });
       await finishRun(prisma, runId, 'failed', {}, message);
       process.exitCode = 1;
+    } finally {
+      logger.close();
     }
   });
 }
@@ -128,7 +140,14 @@ async function cmdObjectsApply(opts: {
       withRoutines: opts.withRoutines ?? cfg.applyRoutines,
       failFast: Boolean(opts.failFast),
     };
-    const { runId, logger } = await startRun(prisma, 'objects:apply', params, dryRun, cfg.logLevel);
+    const { runId, logger } = await startRun(
+      prisma,
+      'objects:apply',
+      params,
+      dryRun,
+      cfg.logLevel,
+      cfg.logDir,
+    );
     try {
       const summary = await applyObjects(destPool, cfg, logger, {
         ...applyOpts,
@@ -148,6 +167,8 @@ async function cmdObjectsApply(opts: {
       await logger.error('objects:apply', message, { error: message });
       await finishRun(prisma, runId, 'failed', {}, message);
       process.exitCode = 1;
+    } finally {
+      logger.close();
     }
   });
 }
@@ -179,7 +200,14 @@ async function cmdRun(opts: {
       withRoutines: opts.withRoutines ?? cfg.applyRoutines,
       failFast: Boolean(opts.failFast),
     };
-    const { runId, logger } = await startRun(prisma, 'run', params, dryRun, cfg.logLevel);
+    const { runId, logger } = await startRun(
+      prisma,
+      'run',
+      params,
+      dryRun,
+      cfg.logLevel,
+      cfg.logDir,
+    );
     const summary: {
       export?: Awaited<ReturnType<typeof exportDictionary>>;
       exportFailed?: number;
@@ -221,6 +249,8 @@ async function cmdRun(opts: {
       await logger.error('run', message, { error: message });
       await finishRun(prisma, runId, 'failed', summary, message);
       process.exitCode = 1;
+    } finally {
+      logger.close();
     }
   });
 }

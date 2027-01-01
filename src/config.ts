@@ -79,6 +79,8 @@ export interface AppConfig {
   supabaseKey?: string;
   sqliteUrl: string;
   logLevel: LogLevel;
+  /** When set, every processing event is also written to a log file under this directory. */
+  logDir?: string;
   pgConnectTimeoutMs: number;
   pgStatementTimeoutMs: number;
 }
@@ -121,6 +123,7 @@ const rawSchema = z.object({
   SUPABASE_ANON_KEY: optionalString,
   SYNC_FLUENT_SQLITE_URL: z.string().optional().default('file:../data/sync-fluent.db'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).optional().default('info'),
+  SYNC_FLUENT_LOG_DIR: optionalString,
   PG_CONNECT_TIMEOUT_MS: intish(20000),
   PG_STATEMENT_TIMEOUT_MS: intish(180000),
 });
@@ -206,6 +209,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     supabaseKey: raw.SUPABASE_SERVICE_ROLE_KEY ?? raw.SUPABASE_ANON_KEY,
     sqliteUrl: raw.SYNC_FLUENT_SQLITE_URL,
     logLevel: raw.LOG_LEVEL,
+    logDir: raw.SYNC_FLUENT_LOG_DIR,
     pgConnectTimeoutMs: raw.PG_CONNECT_TIMEOUT_MS,
     pgStatementTimeoutMs: raw.PG_STATEMENT_TIMEOUT_MS,
   };
