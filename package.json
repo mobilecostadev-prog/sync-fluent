@@ -1,0 +1,45 @@
+{
+  "name": "sync-fluent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Export the Fluent (ss*) dictionary and create the physical objects defined for system tables (ss009.table_sys = 1, status = 0, view = 0) using TypeScript, Prisma and PostgreSQL/Supabase.",
+  "type": "module",
+  "bin": {
+    "sync-fluent": "dist/index.js"
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push --skip-generate",
+    "db:setup": "prisma generate && prisma db push --skip-generate",
+    "postinstall": "prisma generate",
+    "check": "tsx src/index.ts check",
+    "dictionary:export": "tsx src/index.ts dictionary:export",
+    "objects:apply": "tsx src/index.ts objects:apply",
+    "run": "tsx src/index.ts run",
+    "status": "tsx src/index.ts status"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.3",
+    "@supabase/supabase-js": "^2.121.0",
+    "commander": "^15.1.0",
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1",
+    "pg-copy-streams": "^7.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "@types/pg-copy-streams": "^1.2.5",
+    "prisma": "6.19.3",
+    "tsx": "^4.23.18",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

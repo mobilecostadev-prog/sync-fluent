@@ -1,0 +1,43 @@
+// Local control-plane database (SQLite) for run history and logs.
+// The Fluent dictionary and physical objects live in PostgreSQL (source / destination).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("SYNC_FLUENT_SQLITE_URL")
+}
+
+model Run {
+  id          Int      @id @default(autoincrement())
+  command     String
+  status      String   @default("running") // running | success | failed | dry_run
+  dryRun      Boolean  @default(false)
+  startedAt   DateTime @default(now())
+  finishedAt  DateTime?
+  paramsJson  String?
+  summaryJson String?
+  error       String?
+  events      Event[]
+}
+
+model Event {
+  id         Int      @id @default(autoincrement())
+  runId      Int
+  run        Run      @relation(fields: [runId], references: [id], onDelete: Cascade)
+  ts         DateTime @default(now())
+  stage      String
+  level      String   @default("info") // debug | info | success | warn | error
+  objectType String?
+  objectName String?
+  message    String
+  sql        String?
+  error      String?
+  durationMs Int?
+
+  @@index([runId])
+  @@index([stage])
+  @@index([level])
+}
