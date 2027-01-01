@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sync-fluent — Monitor de sincronizações</title>
+<!--
+  PO-UI (https://po-ui.io) — componentes de UI da Totvs.
+  Para usar os componentes PO-UI completos, inclua o tema e a biblioteca
+  conforme a documentação (Angular / React / Vue) ou via CDN quando disponível.
+  Abaixo, um placeholder do tema PO-UI; substitua a URL pelo CDN oficial ou
+  pelo build local do @po-ui/ng-themes / @po-ui/ng-components.
+-->
+<link id="poTheme" rel="stylesheet" href="https://po-ui.io/po-theme/po-theme.css" onerror="this.removed=true">
+<link rel="stylesheet" href="https://po-ui.io/po-theme/po-font.css" onerror="this.removed=true">
+<style>
+  :root{
+    --po-primary:#0072c6;
+    --po-primary-dark:#005a9e;
+    --po-success:#37b02f;
+    --po-warn:#f39c12;
+    --po-error:#d62728;
+    --po-gray:#f7f9fb;
+    --po-border:#d5dde5;
+    --po-text:#222;
+    --po-muted:#6b7a89;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif,"po-font";color:var(--po-text);background:#fff}
+  .po-page{padding:16px;max-width:1400px;margin:0 auto}
+  .po-toolbar{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--po-border);background:#fff;position:sticky;top:0;z-index:10}
+  .po-toolbar .brand{font-weight:700;font-size:1.15rem;color:var(--po-primary);text-decoration:none}
+  .po-toolbar .sep{color:var(--po-muted);font-size:0.8rem}
+  .po-toolbar .spacer{flex:1}
+  .po-button{display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border:1px solid transparent;border-radius:4px;font-size:0.9rem;cursor:pointer;background:#fff;color:var(--po-text)}
+  .po-button.primary{background:var(--po-primary);color:#fff;border-color:var(--po-primary-dark)}
+  .po-button.secondary{background:#f1f3f5;border-color:var(--po-border);color:#333}
+  .po-button:disabled{opacity:.6;cursor:not-allowed}
+  .po-input{padding:6px 10px;border:1px solid var(--po-border);border-radius:4px;font-size:0.9rem;width:210px;background:#fff}
+  .po-input:focus{border-color:var(--po-primary);outline:none}
+  .po-select{padding:6px 10px;border:1px solid var(--po-border);border-radius:4px;font-size:0.9rem;background:#fff;cursor:pointer}
+  .po-select:focus{border-color:var(--po-primary);outline:none}
+  .po-table{width:100%;border-collapse:collapse;margin-top:12px;background:#fff}
+  .po-table th{background:#f7f9fb;text-align:left;padding:8px 10px;border-bottom:1px solid var(--po-border);font-size:0.85rem;color:var(--po-muted);font-weight:600}
+  .po-table td{padding:8px 10px;border-bottom:1px solid var(--po-border);font-size:0.9rem;vertical-align:top}
+  .po-table tbody tr:hover{background:#f1f7fb}
+  .po-table tbody tr.clickable{cursor:pointer}
+  .po-table.empty td{text-align:center;color:var(--po-muted);padding:24px}
+  .po-tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:0.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+  .po-tag.running{background:#e3f2fd;color:#005a9e}
+  .po-tag.success{background:#e6f7e5;color:#2e7d32}
+  .po-tag.failed{background:#fdecea;color:#c62828}
+  .po-tag.dry_run{background:#f3e5f5;color:#6a1b9a}
+  .po-tag.level-debug{background:#eef4f7;color:#3b5b6b}
+  .po-tag.level-info{background:#e3f2fd;color:#005a9e}
+  .po-tag.level-success{background:#e6f7e5;color:#2e7d32}
+  .po-tag.level-warn{background:#fdf3e0;color:#9a6200}
+  .po-tag.level-error{background:#fdecea;color:#c62828}
+  .po-badge{display:inline-block;padding:1px 7px;border-radius:10px;font-size:0.78rem;background:#eef2f5;color:#3b4a5a;border:1px solid var(--po-border)}
+  .po-divider{border-top:1px solid var(--po-border);margin:16px 0}
+  .po-card{border:1px solid var(--po-border);border-radius:6px;padding:16px;margin-bottom:16px;background:#fff}
+  .po-card h2{margin:0 0 12px 0;font-size:1.1rem;color:var(--po-primary)}
+  .po-meta{display:flex;gap:16px;flex-wrap:wrap;color:var(--po-muted);font-size:0.88rem;margin-bottom:12px}
+  .po-meta b{color:var(--po-text)}
+  .po-empty{text-align:center;color:var(--po-muted);padding:32px;font-size:0.95rem}
+  .pagination{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-top:1px solid var(--po-border);background:#fff;font-size:0.9rem}
+  .pagination .controls{display:flex;align-items:center;gap:8px}
+  .pagination button{padding:4px 10px;border:1px solid var(--po-border);border-radius:4px;background:#fff;cursor:pointer;font-size:0.85rem}
+  .pagination button:disabled{opacity:.6;cursor:not-allowed}
+  .pagination b{color:var(--po-primary)}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:0.82rem;white-space:pre-wrap;word-break:break-all;background:#f4f6f8;padding:8px;border-radius:4px;border:1px solid #e1e5ea;color:#333}
+  .sql{font-size:0.8rem;color:#5a6b7a}
+  .right{text-align:right}
+  .center{text-align:center}
+  .hide{display:none}
+  .toast{position:fixed;bottom:20px;right:20px;background:#222;color:#fff;padding:10px 16px;border-radius:4px;font-size:0.9rem;opacity:0;transition:opacity .25s;pointer-events:none;z-index:1000}
+  .toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div class="po-page">
+  <nav class="po-toolbar">
+    <a class="brand" href="#/">sync-fluent</a>
+    <span class="sep">/</span>
+    <span class="app-title" style="font-weight:600">Monitor de sincronizações</span>
+    <div class="spacer"></div>
+    <a class="button secondary" href="#/runs">Runs</a>
+    <a class="button secondary" href="#/events">Eventos</a>
+    <button class="button primary" id="btnRefresh" title="Atualizar">Atualizar</button>
+    <span class="api-status" id="apiStatus" style="font-size:0.8rem;color:var(--po-muted);margin-left:10px">conectando…</span>
+  </nav>
+
+  <!-- Router outlets -->
+  <section id="view-runs" class="view hide">
+    <div class="po-card">
+      <h2 style="display:flex;align-items:center;gap:8px">Runs&nbsp;<span class="po-badge" id="runsCount">0</span></h2>
+      <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px">
+        <input type="text" id="fRunCommand" class="po-input" placeholder="Comando">
+        <select id="fRunStatus" class="po-select"><option value="">Status</option><option value="running">Running</option><option value="success">Success</option><option value="failed">Failed</option><option value="dry_run">Dry run</option></select>
+        <input type="text" id="fRunSearch" class="po-input" placeholder="Buscar (comando / erro)">
+        <button class="button primary" id="btnApplyRuns">Filtrar</button>
+        <button class="button secondary" id="btnClearRuns">Limpar</button>
+      </div>
+      <table class="po-table">
+        <thead>
+          <tr>
+            <th style="width:60px">#</th>
+            <th>Comando</th>
+            <th style="width:110px">Status</th>
+            <th style="width:150px">Iniciado em</th>
+            <th style="width:150px">Finalizado em</th>
+            <th style="width:90px">Eventos</th>
+            <th style="width:220px">Resumo / Params</th>
+            <th style="width:200px">Erro</th>
+            <th style="width:70px"></th>
+          </tr>
+        </thead>
+        <tbody id="runsTableBody"></tbody>
+      </table>
+      <div class="pagination">
+        <div>Página <b id="runPage">1</b> de <b id="runTotalPages">1</b> · total <b id="runTotal">0</b></div>
+        <div class="controls">
+          <button id="runPrev" disabled>« Anterior</button>
+          <button id="runNext" disabled>Próxima »</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-run-detail" class="view hide">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <button class="button secondary" id="btnBackToRuns">← Voltar aos runs</button>
+      <div class="spacer" style="flex:1"></div>
+      <a class="button primary" id="btnOpenLog" target="_blank" rel="noopener">Abrir log de processamento</a>
+    </div>
+    <div class="po-card">
+      <h2 id="detailTitle">Run #</h2>
+      <div class="po-meta">
+        <div><b>ID:</b> <span id="detailId">-</span></div>
+        <div><b>Comando:</b> <span id="detailCommand">-</span></div>
+        <div><b>Status:</b> <span id="detailStatus" class="po-tag running">-</span></div>
+        <div><b>Iniciado:</b> <span id="detailStarted">-</span></div>
+        <div><b>Finalizado:</b> <span id="detailFinished">-</span></div>
+        <div><b>Dry-run:</b> <span id="detailDryRun">-</span></div>
+      </div>
+      <div class="po-divider"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+        <div class="po-card">
+          <h3>Resumo (summaryJson)</h3>
+          <pre class="mono" id="detailSummary">—</pre>
+        </div>
+        <div class="po-card">
+          <h3>Parâmetros (paramsJson)</h3>
+          <pre class="mono" id="detailParams">—</pre>
+        </div>
+      </div>
+    </div>
+    <div class="po-card">
+      <h2 style="display:flex;align-items:center;gap:8px">Eventos&nbsp;<span class="po-badge" id="detailEventsCount">0</span></h2>
+      <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px">
+        <select id="fEventLevel" class="po-select"><option value="">Nível</option><option value="debug">Debug</option><option value="info">Info</option><option value="success">Success</option><option value="warn">Warn</option><option value="error">Error</option></select>
+        <select id="fEventStage" class="po-select"><option value="">Estágio</option></select>
+        <input type="text" id="fEventSearch" class="po-input" placeholder="Buscar (mensagem / objeto)">
+        <button class="button primary" id="btnApplyEvents">Filtrar</button>
+        <button class="button secondary" id="btnClearEvents">Limpar</button>
+      </div>
+      <table class="po-table">
+        <thead>
+          <tr>
+            <th style="width:60px">#</th>
+            <th style="width:170px">Hora</th>
+            <th style="width:80px">Nível</th>
+            <th style="width:120px">Estágio</th>
+            <th style="width:110px">Tipo objeto</th>
+            <th style="width:160px">Nome objeto</th>
+            <th>Mensagem</th>
+            <th style="width:90px">Duração</th>
+          </tr>
+        </thead>
+        <tbody id="eventsTableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="view-events" class="view hide">
+    <div class="po-card">
+      <h2>Eventos — todos</h2>
+      <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:10px">
+        <input type="text" id="fAllEventRunId" class="po-input" placeholder="Run ID">
+        <select id="fAllEventStage" class="po-select"><option value="">Estágio</option></select>
+        <select id="fAllEventLevel" class="po-select"><option value="">Nível</option><option value="debug">Debug</option><option value="info">Info</option><option value="success">Success</option><option value="warn">Warn</option><option value="error">Error</option></select>
+        <input type="text" id="fAllEventSearch" class="po-input" placeholder="Buscar (mensagem / objeto)">
+        <button class="button primary" id="btnApplyAllEvents">Filtrar</button>
+        <button class="button secondary" id="btnClearAllEvents">Limpar</button>
+      </div>
+      <table class="po-table">
+        <thead>
+          <tr>
+            <th style="width:60px">#</th>
+            <th style="width:70px">Run</th>
+            <th style="width:170px">Hora</th>
+            <th style="width:80px">Nível</th>
+            <th style="width:120px">Estágio</th>
+            <th style="width:110px">Tipo objeto</th>
+            <th style="width:160px">Nome objeto</th>
+            <th>Mensagem</th>
+            <th style="width:90px">Duração</th>
+          </tr>
+        </thead>
+        <tbody id="allEventsTableBody"></tbody>
+      </table>
+      <div class="pagination">
+        <div>Total <b id="allEventsTotal">0</b> · limite <b id="allEventsLimit">50</b></div>
+        <div class="controls"></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+const API = (() => {
+  const base = window.location.origin;
+  async function get(path, params = {}) {
+    const url = new URL(path, base);
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, v);
+    });
+    const res = await fetch(url.toString(), { headers: { Accept: 'application/json' } });
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.json();
+  }
+  return {
+    runsList: (p) => get('/api/runs', p),
+    runDetail: (id, events) => get(`/api/runs/${id}`, events ? { events: '1' } : {}),
+    runEvents: (id, p) => get(`/api/runs/${id}/events`, p),
+    eventsList: (p) => get('/api/events', p),
+    health: () => get('/api/health'),
+  };
+})();
+
+const state = {
+  runsPage: 1,
+  eventsPage: 1,
+  runFilters: { command: '', status: '', search: '' },
+  eventFilters: { level: '', stage: '', search: '' },
+  allEventFilters: { runId: '', stage: '', level: '', search: '' },
+};
+
+// ---------- utils ----------
+function el(id){ return document.getElementById(id); }
+function fmtDateTime(iso){
+  if(!iso) return '-';
+  const d = new Date(iso);
+  return d.toLocaleString('pt-BR', { day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit' });
+}
+function tagForStatus(status){
+  const map = { running:'running', success:'success', failed:'failed', dry_run:'dry_run' };
+  const cls = 'po-tag ' + (map[status] || '');
+  return `<span class="${cls}">${(status||'-').toUpperCase()}</span>`;
+}
+function tagForLevel(level){
+  return `<span class="po-tag level-${(level||'info').toLowerCase()}">${(level||'-').toUpperCase()}</span>`;
+}
+function summaryText(run){
+  const s = run.summary;
+  if(!s) return '—';
+  if(Array.isArray(s.results)){
+    const failed = s.results.filter(r=>r.status==='failed').length;
+    return `tabelas=${s.results.length} falharam=${failed}`;
+  }
+  if(s.totals){
+    return `criadas=${s.totals.created??0} puladas=${s.totals.skipped??0} falharam=${s.totals.failed??0} avisos=${s.totals.warnings??0}`;
+  }
+  return JSON.stringify(s);
+}
+
+// ---------- toast ----------
+function toast(msg, kind='info'){
+  const t = el('toast');
+  t.textContent = msg;
+  t.className = 'toast show ' + kind;
+  setTimeout(()=>t.classList.remove('show'), 2500);
+}
+
+// ---------- API status ----------
+async function checkHealth(){
+  try{
+    await API.health();
+    el('apiStatus').textContent = 'API online';
+    el('apiStatus').style.color = '#2e7d32';
+  }catch(e){
+    el('apiStatus').textContent = 'API offline';
+    el('apiStatus').style.color = '#c62828';
+  }
+}
+setInterval(checkHealth, 15000);
+checkHealth();
+
+// ---------- runs list ----------
+async function loadRuns(){
+  const p = { limit: 20, page: state.runsPage, ...state.runFilters };
+  const res = await API.runsList(p);
+  const body = el('runsTableBody');
+  body.innerHTML = '';
+  el('runsCount').textContent = res.data.length;
+  el('runPage').textContent = res.meta.page;
+  el('runTotalPages').textContent = res.meta.totalPages;
+  el('runTotal').textContent = res.meta.total;
+  el('runPrev').disabled = res.meta.page <= 1;
+  el('runNext').disabled = res.meta.page >= res.meta.totalPages;
+
+  if(res.data.length === 0){
+    body.innerHTML = `<tr><td colspan="9" class="empty">Nenhum run encontrado.</td></tr>`;
+    return;
+  }
+  for(const r of res.data){
+    const tr = document.createElement('tr');
+    tr.className = 'clickable';
+    tr.onclick = () => { location.hash = `/run/${r.id}`; };
+    const errorCell = r.error ? `<div class="mono sql" title="${escapeHtml(r.error)}">${escapeHtml(String(r.error).split('\n')[0])}</div>` : '—';
+    tr.innerHTML = `
+      <td>#${r.id}</td>
+        <td><b>${escapeHtml(r.command)}</b>${r.dryRun ? ' <span class="po-badge">dry-run</span>' : ''}</td>
+        <td>${tagForStatus(r.status)}</td>
+        <td>${fmtDateTime(r.startedAt)}</td>
+        <td>${fmtDateTime(r.finishedAt)}</td>
+        <td class="right">${r.eventsCount ?? 0}</td>
+        <td class="mono sql">${summaryText(r)}</td>
+        <td class="mono sql">${errorCell}</td>
+        <td class="right">ver</td>
+    `;
+    body.appendChild(tr);
+  }
+}
+el('btnApplyRuns').onclick = () => {
+  state.runsPage = 1;
+  state.runFilters.command = el('fRunCommand').value;
+  state.runFilters.status = el('fRunStatus').value;
+  state.runFilters.search = el('fRunSearch').value;
+  loadRuns();
+};
+el('btnClearRuns').onclick = () => {
+  el('fRunCommand').value=''; el('fRunStatus').value=''; el('fRunSearch').value='';
+  state.runFilters = { command:'', status:'', search:'' };
+  state.runsPage = 1;
+  loadRuns();
+};
+el('runPrev').onclick = () => { if(state.runsPage>1){ state.runsPage--; loadRuns(); } };
+el('runNext').onclick = () => { state.runsPage++; loadRuns(); };
+el('btnRefresh').onclick = loadRuns;
+
+// ---------- run detail ----------
+async function loadRunDetail(id){
+  const res = await API.runDetail(id, true);
+  el('detailTitle').textContent = `Run #${res.id}`;
+  el('detailId').textContent = res.id;
+  el('detailCommand').textContent = res.command + (res.dryRun ? ' (dry-run)' : '');
+  el('detailStatus').outerHTML = tagForStatus(res.status).replace('<span','span id="detailStatus"').replace('</span>','</span>');
+  el('detailStarted').textContent = fmtDateTime(res.startedAt);
+  el('detailFinished').textContent = fmtDateTime(res.finishedAt);
+  el('detailDryRun').textContent = res.dryRun ? 'Sim' : 'Não';
+  el('detailSummary').textContent = summaryText(res) || '—';
+  el('detailParams').textContent = res.params ? JSON.stringify(res.params, null, 2) : '—';
+
+  // log file link (only if we know the dir; best-effort)
+  const logBtn = el('btnOpenLog');
+  logBtn.href = '#';
+  logBtn.onclick = (e) => { e.preventDefault(); toast('Log de arquivo não exposto pela API (ver pasta logs/ do servidor)'); };
+
+  // events
+  const tbody = el('eventsTableBody');
+  tbody.innerHTML = '';
+  el('detailEventsCount').textContent = res.events.data.length;
+  // populate stage filter
+  const stages = [...new Set(res.events.data.map(e=>e.stage).filter(Boolean))];
+  const stageSel = el('fEventStage');
+  stageSel.innerHTML = '<option value="">Estágio</option>';
+  stages.forEach(s=>{ const o=document.createElement('option'); o.value=s; o.textContent=s; stageSel.appendChild(o); });
+
+  if(res.events.data.length===0){
+    tbody.innerHTML = `<tr><td colspan="8" class="empty">Nenhum evento para este run.</td></tr>`;
+    return;
+  }
+  for(const e of res.events.data){
+    const tr = document.createElement('tr');
+    const target = [e.objectType, e.objectName].filter(Boolean).join(' ');
+    const sqlLine = e.sql ? `<div class="mono sql" title="${escapeHtml(e.sql)}">${escapeHtml(String(e.sql).split('\n')[0])}</div>` : '';
+    const errLine = e.error ? `<div class="mono sql" style="color:#c62828" title="${escapeHtml(e.error)}">${escapeHtml(String(e.error).split('\n')[0])}</div>` : '';
+    tr.innerHTML = `
+      <td>#${e.id}</td>
+        <td>${fmtDateTime(e.ts)}</td>
+        <td>${tagForLevel(e.level)}</td>
+        <td>${escapeHtml(e.stage)}</td>
+        <td>${escapeHtml(e.objectType||'-')}</td>
+        <td>${escapeHtml(e.objectName||'-')}</td>
+        <td><div class="mono">${escapeHtml(e.message)}</div>${target?`<div class="mono sql">[${target}]</div>`:''}${sqlLine}${errLine}</td>
+        <td class="right">${e.durationMs!=null?e.durationMs+' ms':'-'}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+el('btnBackToRuns').onclick = () => { location.hash = '/runs'; loadRuns(); };
+el('btnApplyEvents').onclick = () => {
+  state.eventFilters.level = el('fEventLevel').value;
+  state.eventFilters.stage = el('fEventStage').value;
+  state.eventFilters.search = el('fEventSearch').value;
+  loadRunDetailCurrent();
+};
+el('btnClearEvents').onclick = () => {
+  el('fEventLevel').value=''; el('fEventStage').value=''; el('fEventSearch').value='';
+  state.eventFilters = { level:'', stage:'', search:'' };
+  loadRunDetailCurrent();
+};
+let currentRunId = null;
+async function loadRunDetailCurrent(){
+  if(!currentRunId) return;
+  const res = await API.runDetail(currentRunId, true);
+  const tbody = el('eventsTableBody');
+  tbody.innerHTML = '';
+  el('detailEventsCount').textContent = res.events.data.length;
+  let filtered = res.events.data;
+  if(state.eventFilters.level) filtered = filtered.filter(e=>e.level===state.eventFilters.level);
+  if(state.eventFilters.stage) filtered = filtered.filter(e=>e.stage===state.eventFilters.stage);
+  if(state.eventFilters.search){
+    const q = state.eventFilters.search.toLowerCase();
+    filtered = filtered.filter(e=>(e.message||'').toLowerCase().includes(q) || (e.objectName||'').toLowerCase().includes(q));
+  }
+  if(filtered.length===0){
+    tbody.innerHTML = `<tr><td colspan="8" class="empty">Nenhum evento corresponde aos filtros.</td></tr>`;
+    return;
+  }
+  for(const e of filtered){
+    const tr = document.createElement('tr');
+    const target = [e.objectType, e.objectName].filter(Boolean).join(' ');
+    const sqlLine = e.sql ? `<div class="mono sql" title="${escapeHtml(e.sql)}">${escapeHtml(String(e.sql).split('\n')[0])}</div>` : '';
+    const errLine = e.error ? `<div class="mono sql" style="color:#c62828" title="${escapeHtml(e.error)}">${escapeHtml(String(e.error).split('\n')[0])}</div>` : '';
+    tr.innerHTML = `
+      <td>#${e.id}</td>
+        <td>${fmtDateTime(e.ts)}</td>
+        <td>${tagForLevel(e.level)}</td>
+        <td>${escapeHtml(e.stage)}</td>
+        <td>${escapeHtml(e.objectType||'-')}</td>
+        <td>${escapeHtml(e.objectName||'-')}</td>
+        <td><div class="mono">${escapeHtml(e.message)}</div>${target?`<div class="mono sql">[${target}]</div>`:''}${sqlLine}${errLine}</td>
+        <td class="right">${e.durationMs!=null?e.durationMs+' ms':'-'}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+// ---------- events list ----------
+async function loadAllEvents(){
+  const p = { limit: 50, ...state.allEventFilters };
+  if(p.runId) p.runId = Number(p.runId);
+  const res = await API.eventsList(p);
+  const body = el('allEventsTableBody');
+  body.innerHTML = '';
+  el('allEventsTotal').textContent = res.meta.total;
+  el('allEventsLimit').textContent = res.meta.limit;
+  if(res.data.length===0){
+    body.innerHTML = `<tr><td colspan="9" class="empty">Nenhum evento encontrado.</td></tr>`;
+    return;
+  }
+  for(const e of res.data){
+    const tr = document.createElement('tr');
+    const target = [e.objectType, e.objectName].filter(Boolean).join(' ');
+    tr.innerHTML = `
+      <td>#${e.id}</td>
+        <td>${e.run?e.run.id:'-'}</td>
+        <td>${fmtDateTime(e.ts)}</td>
+        <td>${tagForLevel(e.level)}</td>
+        <td>${escapeHtml(e.stage)}</td>
+        <td>${escapeHtml(e.objectType||'-')}</td>
+        <td>${escapeHtml(e.objectName||'-')}</td>
+        <td class="mono">${escapeHtml(e.message)}${target?'<br>'+escapeHtml('['+target+']'):''}</td>
+        <td class="right">${e.durationMs!=null?e.durationMs+' ms':'-'}</td>
+    `;
+    body.appendChild(tr);
+  }
+}
+el('btnApplyAllEvents').onclick = () => { loadAllEvents(); };
+el('btnClearAllEvents').onclick = () => {
+  el('fAllEventRunId').value=''; el('fAllEventStage').value=''; el('fAllEventLevel').value=''; el('fAllEventSearch').value='';
+  state.allEventFilters = { runId:'', stage:'', level:'', search:'' };
+  loadAllEvents();
+};
+
+// ---------- router ----------
+function escapeHtml(s){ if(s==null) return ''; return String(s).replace(/[&<>"']/g, c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;" }[c])); }
+
+function hideAllViews(){
+  document.querySelectorAll('.view').forEach(v=>v.classList.add('hide'));
+}
+function route(){
+  const hash = location.hash || '#/runs';
+  hideAllViews();
+  if(hash.startsWith('#/run/')){
+    const id = Number(hash.split('/')[2]);
+    if(Number.isFinite(id)){
+      currentRunId = id;
+      el('view-run-detail').classList.remove('hide');
+      loadRunDetail(id);
+    } else {
+      el('view-runs').classList.remove('hide'); loadRuns();
+    }
+  } else if(hash === '#/events'){
+    el('view-events').classList.remove('hide');
+    loadAllEvents();
+  } else {
+    el('view-runs').classList.remove('hide');
+    loadRuns();
+  }
+}
+window.addEventListener('hashchange', route);
+window.addEventListener('load', route);
+</script>
+</body>
+</html>

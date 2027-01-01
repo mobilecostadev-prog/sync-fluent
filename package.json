@@ -22,7 +22,8 @@
     "dictionary:export": "tsx src/index.ts dictionary:export",
     "objects:apply": "tsx src/index.ts objects:apply",
     "run": "tsx src/index.ts run",
-    "status": "tsx src/index.ts status"
+    "status": "tsx src/index.ts status",
+  "serve": "tsx src/server.ts"
   },
   "dependencies": {
     "@prisma/client": "6.19.3",
